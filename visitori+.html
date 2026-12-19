@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#2b6cb0">
+<title>برنامه ویزیتور</title>
+<style>
+body{font-family:Tahoma,sans-serif;margin:0;background:#f4f6fa;color:#222;padding-bottom:90px}
+header{background:#2b6cb0;color:#fff;padding:12px;text-align:center}
+nav{display:flex;background:#fff;border-bottom:1px solid #ddd;position:sticky;top:0;z-index:5}
+nav button{flex:1;padding:10px 4px;border:0;background:none;font-size:14px;cursor:pointer}
+nav button.act{border-bottom:3px solid #2b6cb0;font-weight:bold}
+main{padding:10px;max-width:700px;margin:auto}
+.card{background:#fff;border-radius:8px;padding:10px;margin:8px 0;box-shadow:0 1px 3px #0001}
+.day h3{margin:4px 0;color:#2b6cb0;font-size:15px}
+.per{font-size:13px;color:#555;margin-top:8px;border-right:3px solid #2b6cb0;padding-right:6px}
+.done{text-decoration:line-through;color:#999}
+input,select,textarea{width:100%;padding:8px;margin:4px 0;box-sizing:border-box;font-size:14px}
+.dp{display:flex;gap:4px}
+.dp select{flex:1;margin:4px 0}
+button.btn{background:#2b6cb0;color:#fff;border:0;padding:8px 12px;border-radius:6px;cursor:pointer;margin:2px}
+button.gray{background:#718096}
+button.del{background:#c53030;font-size:12px;padding:4px 8px}
+.small{font-size:12px;color:#666}
+.ok{color:#2f855a;font-weight:bold}.no{color:#c53030;font-weight:bold}
+.fab{position:fixed;bottom:20px;left:20px;width:60px;height:60px;border-radius:50%;background:#2b6cb0;color:#fff;font-size:34px;border:0;box-shadow:0 3px 8px #0005;cursor:pointer;z-index:10}
+.modal{position:fixed;inset:0;background:#0006;display:flex;align-items:flex-end;justify-content:center;z-index:20}
+.sheet{background:#fff;width:100%;max-width:700px;max-height:92vh;overflow:auto;border-radius:14px 14px 0 0;padding:14px;box-sizing:border-box}
+</style>
+</head>
+<body>
+<header><b>برنامه ویزیتور</b><div id="today" class="small"></div></header>
+<nav id="nav"></nav>
+<main id="app"></main>
+<button class="fab" data-act="addtask">+</button>
+<div id="modal"></div>
+<script>
+const KEY='visitor-app-v1';
+let db=JSON.parse(localStorage.getItem(KEY)||'null')||{customers:[],tasks:[],visits:[]};
+let tab='week', weekOffset=0, modal=null;
+const $=id=>document.getElementById(id);
+function save(){localStorage.setItem(KEY,JSON.stringify(db));}
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const pad=n=>String(n).padStart(2,'0');
+const iso=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const parseIso=s=>{const [y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d);};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const JDAYS=['یکشنبه','دوشنبه','سه‌شنبه','چهارشنبه','پنج‌شنبه','جمعه','شنبه'];
+const JMONTHS=['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
+const PER={morning:'صبح',evening:'عصر',any:'بدون زمان'};
+const custName=id=>(db.customers.find(c=>c.id===id)||{}).name||'(حذف شده)';
+const zoneOf=addr=>(addr||'').trim().split(/\s+/)[0]||'نامشخص';
+const lastVisit=id=>db.visits.filter(v=>v.customerId===id).sort((a,b)=>b.date.localeCompare(a.date))[0];
+
+// میلادی به شمسی
+function g2j(gy,gm,gd){
+  const gdm=[0,31,59,90,120,151,181,212,243,273,304,334];
+  const gy2=gm>2?gy+1:gy;
+  let days=355666+365*gy+Math.floor((gy2+3)/4)-Math.floor((gy2+99)/100)+Math.floor((gy2+399)/400)+gd+gdm[gm-1];
+  let jy=-1595+33*Math.floor(days/12053);
+  days%=12053;
+  jy+=4*Math.floor(days/1461);
+  days%=1461;
+  if(days>365){jy+=Math.floor((days-1)/365);days=(days-1)%365;}
+  const jm=days<186?1+Math.floor(days/31):7+Math.floor((days-186)/30);
+  const jd=1+(days<186?days%31:(days-186)%30);
+  return [jy,jm,jd];
+}
+// شمسی به میلادی (با جستجو روی روزها؛ داخل برنامه، بدون کتابخانه بیرونی)
+function j2gIso(jy,jm,jd){
+  const d=new Date(jy+621,2,21);
+  d.setDate(d.getDate()-400);
+  for(let i=0;i<800;i++){
+    const [y,m,dd]=g2j(d.getFullYear(),d.getMonth()+1,d.getDate());
+    if(y===jy&&m===jm&&dd===jd) return iso(d);
+    d.setDate(d.getDate()+1);
+  }
+  return '';
+}
+function jstr(s){const d=parseIso(s);const [y,m,dd]=g2j(d.getFullYear(),d.getMonth()+1,d.getDate());return `${y}/${pad(m)}/${pad(dd)}`;}
+
+// فیلد تاریخ شمسی: سه کادر سال/ماه/روز + یک input مخفی با تاریخ میلادی
+function dateField(id, isoVal){
+  let jy='',jm='',jd='';
+  if(isoVal){const d=parseIso(isoVal);[jy,jm,jd]=g2j(d.getFullYear(),d.getMonth()+1,d.getDate());}
+  const base=jy||g2j(new Date().getFullYear(),new Date().getMonth()+1,new Date().getDate())[0];
+  let ys='<option value="">سال</option>';
+  for(let y=base-2;y<=base+3;y++) ys+=`<option value="${y}" ${y==jy?'selected':''}>${y}</option>`;
+  let ms='<option value="">ماه</option>';
+  JMONTHS.forEach((n,i)=>{ms+=`<option value="${i+1}" ${i+1==jm?'selected':''}>${n}</option>`;});
+  let ds='<option value="">روز</option>';
+  for(let d=1;d<=31;d++) ds+=`<option value="${d}" ${d==jd?'selected':''}>${d}</option>`;
+  return `<input type="hidden" id="${id}" value="${isoVal||''}">
+  <div class="dp">
+    <select data-dp="${id}" data-part="y">${ys}</select>
+    <select data-dp="${id}" data-part="m">${ms}</select>
+    <select data-dp="${id}" data-part="d">${ds}</select>
+  </div>`;
+}
+function dpUpdate(id){
+  const get=p=>document.querySelector(`[data-dp="${id}"][data-part="${p}"]`).value;
+  const y=get('y'), m=get('m'), d=get('d');
+  if(!y||!m||!d){ $(id).value=''; return; }
+  const s=j2gIso(+y,+m,+d);
+  if(!s){ alert('این تاریخ شمسی وجود ندارد'); $(id).value=''; return; }
+  $(id).value=s;
+}
+
+function custOptions(zone){
+  return db.customers.filter(c=>!zone||c.zone===zone)
+    .map(c=>`<option value="${c.id}">${esc(c.name)} - ${esc(c.zone)}</option>`).join('');
+}
+function zoneOptions(){
+  return [...new Set(db.customers.map(c=>c.zone))].sort()
+    .map(z=>`<option value="${esc(z)}">${esc(z)}</option>`).join('');
+}
+
+function render(){
+  $('today').textContent='امروز: '+jstr(iso(new Date()));
+  const tabs=[['week','هفته'],['cust','مشتری‌ها'],['backup','بکاپ']];
+  $('nav').innerHTML=tabs.map(([k,l])=>`<button class="${tab===k?'act':''}" data-tab="${k}">${l}</button>`).join('');
+  const views={week:viewWeek,cust:viewCust,backup:viewBackup};
+  $('app').innerHTML=views[tab]();
+  $('modal').innerHTML=!modal?'':(modal.type==='task'?taskForm():visitForm(modal.taskId));
+}
+
+// ---------- هفته ----------
+function viewWeek(){
+  const now=new Date();
+  const start=new Date(now.getFullYear(),now.getMonth(),now.getDate()-((now.getDay()+1)%7)+weekOffset*7);
+  let h=`<div class="card"><button class="btn" data-act="wprev">هفته قبل</button>
+  <button class="btn" data-act="wnow">این هفته</button><button class="btn" data-act="wnext">هفته بعد</button></div>`;
+  for(let i=0;i<7;i++){
+    const d=new Date(start.getFullYear(),start.getMonth(),start.getDate()+i);
+    const s=iso(d);
+    const dayTasks=db.tasks.filter(t=>t.date===s);
+    h+=`<div class="card day"><h3>${JDAYS[d.getDay()]} ${jstr(s)}</h3>`;
+    for(const p of ['morning','evening','any']){
+      const list=dayTasks.filter(t=>t.period===p);
+      if(!list.length && p==='any') continue;
+      h+=`<div class="per"><b>${PER[p]}</b></div>`;
+      h+=list.length
+        ? list.map(t=>`<div class="${t.done?'done':''}" style="padding:4px 0">
+            <input type="checkbox" data-act="done" data-id="${t.id}" ${t.done?'checked':''} style="width:auto">
+            ${esc(t.title)} ${t.customerId?'- '+esc(custName(t.customerId)):''}
+            <button class="btn del" data-act="deltask" data-id="${t.id}">حذف</button></div>`).join('')
+        : '<div class="small">خالی</div>';
+    }
+    h+='</div>';
+  }
+  return h;
+}
+
+// ---------- مشتری‌ها ----------
+function viewCust(){
+  const zones={};
+  db.customers.forEach(c=>{(zones[c.zone]=zones[c.zone]||[]).push(c);});
+  let h=`<div class="card">
+    <div class="small">هر خط: نام، تلفن، آدرس (با کاما یا تب جدا شود).</div>
+    <textarea id="imp" rows="4" placeholder="علی احمدی، 09121234567، گلستان خیابان ..."></textarea>
+    <button class="btn" data-act="import">ایمپورت از متن</button>
+    <div class="small">یا فایل CSV / TXT:</div>
+    <input type="file" accept=".csv,.txt" data-act="impfile">
+  </div>
+  <div class="small">تعداد مشتری: ${db.customers.length}</div>`;
+  for(const z of Object.keys(zones).sort()){
+    h+=`<div class="card"><h3>منطقه: ${esc(z)} (${zones[z].length})</h3>`;
+    h+=zones[z].map(c=>{
+      const last=lastVisit(c.id);
+      const st=last ? (last.status==='visited'
+        ? `<span class="ok">ویزیت شد</span>` : `<span class="no">ویزیت نشد</span>`) : '';
+      return `<div style="border-bottom:1px solid #eee;padding:6px 0">
+        <b>${esc(c.name)}</b> <span class="small">${esc(c.phone)}</span><br>
+        <span class="small">${esc(c.address)}</span><br>
+        ${last ? `${st} <span class="small">${jstr(last.date)} (${PER[last.period]}) ${last.note?'- '+esc(last.note):''}</span>`
+               : '<span class="small">هنوز ویزیتی ثبت نشده</span>'}
+      </div>`;
+    }).join('');
+    h+='</div>';
+  }
+  return h;
+}
+function importText(text){
+  let n=0;
+  text.split(/\r?\n/).forEach(line=>{
+    const p=line.split(/[,\t،]/).map(s=>s.trim());
+    if(!p[0]||p[0]==='نام') return;
+    db.customers.push({id:uid(),name:p[0],phone:p[1]||'',address:p[2]||'',zone:zoneOf(p[2])});
+    n++;
+  });
+  save();
+  alert(n+' مشتری اضافه شد');
+}
+
+// ---------- فرم ثبت تسک ----------
+function taskForm(){
+  return `<div class="modal"><div class="sheet"><h3>ثبت تسک</h3>
+  <label class="small">منطقه</label>
+  <select id="tz" data-act="tzone"><option value="">همه مناطق</option>${zoneOptions()}</select>
+  <label class="small">مشتری</label>
+  <select id="tc" data-act="tcust"><option value="">انتخاب کن</option>${custOptions('')}<option value="__new">+ مشتری جدید</option></select>
+  <div id="newc" style="display:none">
+    <input id="nn" placeholder="نام مشتری">
+    <input id="np" placeholder="تلفن">
+    <input id="na" placeholder="آدرس (اولین کلمه، اسم محله است)">
+  </div>
+  <label class="small">عنوان تسک</label>
+  <input id="tt" placeholder="مثلاً ویزیت، پیگیری پول">
+  <label class="small">تاریخ</label>
+  ${dateField('td', iso(new Date()))}
+  <select id="tp"><option value="morning">صبح</option><option value="evening">عصر</option><option value="any">بدون زمان</option></select>
+  <button class="btn" data-act="savetask">ذخیره تسک</button>
+  <button class="btn gray" data-act="cancel">انصراف</button>
+  </div></div>`;
+}
+function saveTask(){
+  let cid=$('tc').value;
+  const title=$('tt').value.trim();
+  if(!cid) return alert('یک مشتری انتخاب کن یا مشتری جدید بساز');
+  if(!title) return alert('عنوان تسک را بنویس');
+  if(!$('td').value) return alert('تاریخ را کامل انتخاب کن');
+  if(cid==='__new'){
+    const name=$('nn').value.trim();
+    if(!name) return alert('نام مشتری جدید را بنویس');
+    const address=$('na').value.trim();
+    const c={id:uid(),name,phone:$('np').value.trim(),address,zone:zoneOf(address)};
+    db.customers.push(c);
+    cid=c.id;
+  }
+  db.tasks.push({id:uid(),date:$('td').value,period:$('tp').value,title,customerId:cid,done:false});
+  save();
+  modal=null; tab='week'; weekOffset=0; render();
+}
+
+// ---------- فرم ثبت ویزیت (بعد از تیک تسک) ----------
+function visitForm(taskId){
+  const t=db.tasks.find(x=>x.id===taskId);
+  if(!t) return '';
+  const p=t.period==='any'?'morning':t.period;
+  return `<div class="modal"><div class="sheet"><h3>ثبت ویزیت</h3>
+  <label class="small">مشتری</label>
+  <select id="vc">${db.customers.map(c=>`<option value="${c.id}" ${c.id===t.customerId?'selected':''}>${esc(c.name)} - ${esc(c.zone)}</option>`).join('')}</select>
+  <label class="small">تاریخ ویزیت</label>
+  ${dateField('vd', t.date)}
+  <select id="vp"><option value="morning" ${p==='morning'?'selected':''}>صبح</option><option value="evening" ${p==='evening'?'selected':''}>عصر</option></select>
+  <label class="small">وضعیت ویزیت</label>
+  <select id="vs"><option value="visited">ویزیت شد</option><option value="notvisited">ویزیت نشد</option></select>
+  <textarea id="vn" rows="2" placeholder="توضیحات (اختیاری)"></textarea>
+  <label class="small">تاریخ ویزیت بعدی (اختیاری، تسک خودکار ساخته می‌شود)</label>
+  ${dateField('vnd', '')}
+  <select id="vnp"><option value="morning">صبح</option><option value="evening">عصر</option></select>
+  <label class="small">تاریخ دریافت پول قرضی (اختیاری، تسک خودکار ساخته می‌شود)</label>
+  ${dateField('vpd', '')}
+  <button class="btn" data-act="savevisit" data-id="${taskId}">ذخیره ویزیت و تیک تسک</button>
+  <button class="btn gray" data-act="cancel">انصراف</button>
+  </div></div>`;
+}
+function saveVisit(taskId){
+  const cid=$('vc').value;
+  if(!cid) return alert('مشتری را انتخاب کن');
+  if(!$('vd').value) return alert('تاریخ ویزیت را کامل انتخاب کن');
+  const v={id:uid(),taskId,customerId:cid,date:$('vd').value,period:$('vp').value,status:$('vs').value,
+    note:$('vn').value.trim(),nextDate:$('vnd').value,nextPeriod:$('vnp').value,payDate:$('vpd').value};
+  db.visits.push(v);
+  const t=db.tasks.find(x=>x.id===taskId);
+  if(t) t.done=true;
+  if(v.nextDate) db.tasks.push({id:uid(),date:v.nextDate,period:v.nextPeriod,title:'ویزیت بعدی',customerId:cid,done:false});
+  if(v.payDate) db.tasks.push({id:uid(),date:v.payDate,period:'any',title:'گرفتن پول قرضی',customerId:cid,done:false});
+  save();
+  modal=null; render();
+}
+
+// ---------- بکاپ ----------
+function viewBackup(){
+  return `<div class="card"><h3>بکاپ</h3>
+  <button class="btn" data-act="export">دانلود بکاپ</button>
+  <p class="small">بکاپ رو هفته‌ای یک بار بگیر و توی گوشی یا گوگل درایو نگه دار.</p>
+  <label class="small">بازگردانی از فایل بکاپ (اطلاعات فعلی جایگزین می‌شه):</label>
+  <input type="file" accept=".json" data-act="restore"></div>`;
+}
+function exportBackup(){
+  const blob=new Blob([JSON.stringify(db)],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='visitor-backup-'+iso(new Date())+'.json';
+  a.click();
+}
+
+// ---------- رویدادها ----------
+document.addEventListener('click',e=>{
+  const t=e.target.closest('[data-tab],button[data-act]');
+  if(!t) return;
+  if(t.dataset.tab){tab=t.dataset.tab;render();return;}
+  const a=t.dataset.act;
+  if(a==='wprev'){weekOffset--;render();}
+  if(a==='wnext'){weekOffset++;
