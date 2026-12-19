@@ -53,7 +53,6 @@ const custName=id=>(db.customers.find(c=>c.id===id)||{}).name||'(حذف شده)'
 const zoneOf=addr=>(addr||'').trim().split(/\s+/)[0]||'نامشخص';
 const lastVisit=id=>db.visits.filter(v=>v.customerId===id).sort((a,b)=>b.date.localeCompare(a.date))[0];
 
-// میلادی به شمسی
 function g2j(gy,gm,gd){
   const gdm=[0,31,59,90,120,151,181,212,243,273,304,334];
   const gy2=gm>2?gy+1:gy;
@@ -67,7 +66,6 @@ function g2j(gy,gm,gd){
   const jd=1+(days<186?days%31:(days-186)%30);
   return [jy,jm,jd];
 }
-// شمسی به میلادی (با جستجو روی روزها؛ داخل برنامه، بدون کتابخانه بیرونی)
 function j2gIso(jy,jm,jd){
   const d=new Date(jy+621,2,21);
   d.setDate(d.getDate()-400);
@@ -80,11 +78,11 @@ function j2gIso(jy,jm,jd){
 }
 function jstr(s){const d=parseIso(s);const [y,m,dd]=g2j(d.getFullYear(),d.getMonth()+1,d.getDate());return `${y}/${pad(m)}/${pad(dd)}`;}
 
-// فیلد تاریخ شمسی: سه کادر سال/ماه/روز + یک input مخفی با تاریخ میلادی
 function dateField(id, isoVal){
   let jy='',jm='',jd='';
   if(isoVal){const d=parseIso(isoVal);[jy,jm,jd]=g2j(d.getFullYear(),d.getMonth()+1,d.getDate());}
-  const base=jy||g2j(new Date().getFullYear(),new Date().getMonth()+1,new Date().getDate())[0];
+  const now=g2j(new Date().getFullYear(),new Date().getMonth()+1,new Date().getDate());
+  const base=jy||now[0];
   let ys='<option value="">سال</option>';
   for(let y=base-2;y<=base+3;y++) ys+=`<option value="${y}" ${y==jy?'selected':''}>${y}</option>`;
   let ms='<option value="">ماه</option>';
@@ -125,7 +123,6 @@ function render(){
   $('modal').innerHTML=!modal?'':(modal.type==='task'?taskForm():visitForm(modal.taskId));
 }
 
-// ---------- هفته ----------
 function viewWeek(){
   const now=new Date();
   const start=new Date(now.getFullYear(),now.getMonth(),now.getDate()-((now.getDay()+1)%7)+weekOffset*7);
@@ -152,7 +149,6 @@ function viewWeek(){
   return h;
 }
 
-// ---------- مشتری‌ها ----------
 function viewCust(){
   const zones={};
   db.customers.forEach(c=>{(zones[c.zone]=zones[c.zone]||[]).push(c);});
@@ -193,7 +189,6 @@ function importText(text){
   alert(n+' مشتری اضافه شد');
 }
 
-// ---------- فرم ثبت تسک ----------
 function taskForm(){
   return `<div class="modal"><div class="sheet"><h3>ثبت تسک</h3>
   <label class="small">منطقه</label>
@@ -233,7 +228,6 @@ function saveTask(){
   modal=null; tab='week'; weekOffset=0; render();
 }
 
-// ---------- فرم ثبت ویزیت (بعد از تیک تسک) ----------
 function visitForm(taskId){
   const t=db.tasks.find(x=>x.id===taskId);
   if(!t) return '';
@@ -271,7 +265,6 @@ function saveVisit(taskId){
   modal=null; render();
 }
 
-// ---------- بکاپ ----------
 function viewBackup(){
   return `<div class="card"><h3>بکاپ</h3>
   <button class="btn" data-act="export">دانلود بکاپ</button>
@@ -287,11 +280,64 @@ function exportBackup(){
   a.click();
 }
 
-// ---------- رویدادها ----------
 document.addEventListener('click',e=>{
   const t=e.target.closest('[data-tab],button[data-act]');
   if(!t) return;
   if(t.dataset.tab){tab=t.dataset.tab;render();return;}
   const a=t.dataset.act;
   if(a==='wprev'){weekOffset--;render();}
-  if(a==='wnext'){weekOffset++;
+  if(a==='wnext'){weekOffset++;render();}
+  if(a==='wnow'){weekOffset=0;render();}
+  if(a==='addtask'){modal={type:'task'};render();}
+  if(a==='cancel'){modal=null;render();}
+  if(a==='deltask' && confirm('این تسک حذف شود؟')){
+    db.tasks=db.tasks.filter(x=>x.id!==t.dataset.id);save();render();
+  }
+  if(a==='import'){importText($('imp').value);render();}
+  if(a==='savetask') saveTask();
+  if(a==='savevisit') saveVisit(t.dataset.id);
+  if(a==='export') exportBackup();
+});
+document.addEventListener('change',e=>{
+  const t=e.target;
+  if(t.dataset.dp){ dpUpdate(t.dataset.dp); return; }
+  if(t.dataset.act==='done'){
+    if(t.checked){
+      modal={type:'visit',taskId:t.dataset.id};
+      render();
+    }else{
+      const k=db.tasks.find(x=>x.id===t.dataset.id);
+      if(k){k.done=false;save();render();}
+    }
+  }
+  if(t.dataset.act==='tzone'){
+    $('tc').innerHTML='<option value="">انتخاب کن</option>'+custOptions(t.value)+'<option value="__new">+ مشتری جدید</option>';
+    $('newc').style.display='none';
+  }
+  if(t.dataset.act==='tcust'){
+    $('newc').style.display=t.value==='__new'?'block':'none';
+  }
+  if(t.dataset.act==='impfile' && t.files[0]){
+    const r=new FileReader();
+    r.onload=()=>{importText(r.result);render();};
+    r.readAsText(t.files[0]);
+  }
+  if(t.dataset.act==='restore' && t.files[0]){
+    const r=new FileReader();
+    r.onload=()=>{
+      try{
+        const d=JSON.parse(r.result);
+        if(!d.customers||!d.tasks||!d.visits) throw new Error();
+        db=d;save();alert('بکاپ بازگردانی شد');render();
+      }catch(_){alert('فایل بکاپ معتبر نیست');}
+    };
+    r.readAsText(t.files[0]);
+  }
+});
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('sw.js');
+}
+render();
+</script>
+</body>
+</html>
